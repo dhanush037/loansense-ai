@@ -182,14 +182,29 @@ document.getElementById('prediction-form').addEventListener('submit', function(e
     conf.innerText = confidencePct.toFixed(1);
 
     if (isApproved) {
-      badge.innerText = 'Approved';
-      badge.className = 'px-6 py-2 rounded-full font-body-bold text-[20px] bg-success-green/10 text-secondary border border-success-green/20 mb-2 transition-all';
+      if (decision.status === 'Approved') {
 
-      riskLevel.innerText = 'Low Risk';
-      riskLevel.className = 'font-body-bold text-secondary';
-      riskBar.className = 'bg-secondary h-2 rounded-full transition-all duration-1000';
-      riskBar.style.width = (100 - confidencePct).toFixed(0) + '%';
-      reason.innerText = "The model's learned coefficients favor approval for this applicant profile.";
+  // Keep your existing Approved display code here
+
+} else if (decision.status === 'Rejected') {
+
+  // Keep your existing Rejected display code here
+
+} else {
+
+  // Manual Review display
+  badge.innerText = 'Manual Review';
+
+  badge.className = 'px-6 py-2 rounded-full font-body-bold text-[20px] bg-warning-amber/10 text-warning-amber border border-warning-amber/20 mb-2 transition-all';
+
+  riskLevel.innerText = 'Review Required';
+  riskLevel.className = 'font-body-bold text-warning-amber';
+
+  riskBar.className = 'bg-warning-amber h-2 rounded-full transition-all duration-1000';
+  riskBar.style.width = '50%';
+}
+
+reason.innerText = decision.reasons.join('. ');
     } else {
       badge.innerText = 'Rejected';
       badge.className = 'px-6 py-2 rounded-full font-body-bold text-[20px] bg-error-container text-error border border-error/20 mb-2 transition-all';
