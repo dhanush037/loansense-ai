@@ -162,9 +162,16 @@ document.getElementById('prediction-form').addEventListener('submit', function(e
   const income = convertToUSD(incomeRaw, currency);
   const loan = convertToUSD(loanRaw, currency);
 
-  const result = predictApproval(income, credit, loan, employment);
-  const isApproved = result.probApproved > 0.5;
-  const confidencePct = (isApproved ? result.probApproved : 1 - result.probApproved) * 100;
+const result = predictApproval(income, credit, loan, employment);
+
+const decision = getHybridDecision(
+  result.probApproved,
+  income,
+  credit,
+  loan
+);
+
+const confidencePct = result.probApproved * 100;
 
   document.getElementById('result-empty').style.opacity = '0';
   setTimeout(() => {
