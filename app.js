@@ -1,233 +1,262 @@
-// Synced from loan_prediction.py's print_js_sync_constants().
-// Feature order: [Applicant_Income, Credit_Score, Loan_Amount, Debt_to_Income, Is_Self-Employed, Is_Unemployed]
+// LoanSense AI — browser-side Logistic Regression + illustrative financial rules.
+// Keep these values synchronized with the trained Python model.
 const SCALER_MEAN = [85818.429167, 559.177083, 251479.395833, 4.254690, 0.308333, 0.370833];
 const SCALER_SCALE = [42240.976044, 155.899837, 140809.141919, 4.277155, 0.461805, 0.483028];
 const COEF = [1.608054, 3.166321, -1.553622, 0.312045, -0.293842, -2.945177];
 const INTERCEPT = -1.187694;
 
-const CREDIT_SCORE_STORAGE_KEY = 'loansense_credit_score';
+const CREDIT_SCORE_STORAGE_KEY = "loansense_credit_score";
+const HYBRID_RULES = {
+  minCreditScore: 550,
+  maxLoanToIncome: 4.5,
+  approveProbability: 0.70,
+  rejectProbability: 0.30
+};
+
+const FALLBACK_RATES = {
+  USD: 1, EUR: 0.92, GBP: 0.79, INR: 83.5, JPY: 149.5, CAD: 1.36, AUD: 1.52
+};
+let currencyRates = { ...FALLBACK_RATES };
+
+const $ = (id) => document.getElementById(id);
 
 function restoreSavedCreditScore() {
   try {
     const saved = localStorage.getItem(CREDIT_SCORE_STORAGE_KEY);
-    if (saved !== null) {
-      document.getElementById('input-credit').value = saved;
-    }
-  } catch (e) {
-    // localStorage unavailable (e.g. private browsing) - fall back to the default value.
+    if (saved !== null && $("input-credit")) $("input-credit").value = saved;
+  } catch (_) {
+    // Local storage is optional; the form remains usable without it.
   }
 }
 
 function persistCreditScore() {
   try {
-    const value = document.getElementById('input-credit').value;
-    if (value !== '') {
-      localStorage.setItem(CREDIT_SCORE_STORAGE_KEY, value);
-    }
-  } catch (e) {
-    // Ignore - persistence is a convenience, not a requirement.
+    const value = $("input-credit").value;
+    if (value !== "") localStorage.setItem(CREDIT_SCORE_STORAGE_KEY, value);
+  } catch (_) {
+    // Ignore storage restrictions.
   }
 }
 
-restoreSavedCreditScore();
-document.getElementById('input-credit').addEventListener('change', persistCreditScore);
-
-// Nav active-state: a link is "active" when the section its href points to
-// is the one currently in view. Several links can point at the same
-// section (Workflow/Dataset both point at #prediction-engine, Model/Results
-// both point at #about), so more than one link may be active at once.
-const NAV_LINKS = Array.from(document.querySelectorAll('#main-nav a'));
-
-function setActiveNavSection(sectionId) {
-  NAV_LINKS.forEach((link) => {
-    const isActive = link.getAttribute('href') === '#' + sectionId;
-    link.classList.toggle('text-primary', isActive);
-    link.classList.toggle('font-body-bold', isActive);
-    link.classList.toggle('text-body-base', !isActive);
-    link.classList.toggle('text-on-surface-variant', !isActive);
-  });
-}
-
-const observedSections = ['home', 'prediction-engine', 'about']
-  .map((id) => document.getElementById(id))
-  .filter(Boolean);
-
-if (observedSections.length && 'IntersectionObserver' in window) {
-  const sectionObserver = new IntersectionObserver(
-    (entries) => {
-      const visible = entries
-        .filter((entry) => entry.isIntersecting)
-        .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-      if (visible) {
-        setActiveNavSection(visible.target.id);
-      }
-    },
-    { rootMargin: '-80px 0px -60% 0px', threshold: [0, 0.25, 0.5, 0.75, 1] }
-  );
-  observedSections.forEach((section) => sectionObserver.observe(section));
-}
-
-// Currency conversion: the model was trained on USD-scale figures, so any
-// non-USD input gets converted to USD before scoring. Rates are USD -> X
-// (e.g. currencyRates.INR = how many INR per 1 USD).
-const FALLBACK_RATES = {
-  USD: 1,
-  EUR: 0.92,
-  GBP: 0.79,
-  INR: 83.5,
-  JPY: 149.5,
-  CAD: 1.36,
-  AUD: 1.52,
-};
-let currencyRates = { ...FALLBACK_RATES };
-
 async function loadCurrencyRates() {
   try {
-    const symbols = Object.keys(FALLBACK_RATES).filter((c) => c !== 'USD').join(',');
+    const symbols = Object.keys(FALLBACK_RATES).filter((code) => !["USD", "INR"].includes(code)).join(",");
     const response = await fetch(`https://api.frankfurter.app/latest?base=USD&symbols=${symbols}`);
-    if (!response.ok) throw new Error('Rate fetch failed');
+    if (!response.ok) throw new Error("Exchange-rate service unavailable");
     const data = await response.json();
     currencyRates = { USD: 1, ...data.rates };
-  } catch (e) {
-    // Network error or API down - the hardcoded FALLBACK_RATES already in
-    // currencyRates keep the form usable, just with slightly stale rates.
+  } catch (_) {
+    // Use the fallback rates if the service is unavailable.
   }
 }
 
 function convertToUSD(amount, currencyCode) {
-  const rate = currencyRates[currencyCode] || 1;
+  const rate = currencyRates[currencyCode] || FALLBACK_RATES[currencyCode] || 1;
   return amount / rate;
 }
 
 function updateCurrencySymbols() {
-  const select = document.getElementById('input-currency');
-  const symbol = select.options[select.selectedIndex].dataset.symbol || '$';
-  document.getElementById('income-currency-symbol').innerText = symbol;
-  document.getElementById('loan-currency-symbol').innerText = symbol;
+  const select = $("input-currency");
+  const symbol = select.options[select.selectedIndex].dataset.symbol || "$";
+  $("income-currency-symbol").textContent = symbol;
+  $("loan-currency-symbol").textContent = symbol;
 }
 
-loadCurrencyRates();
-document.getElementById('input-currency').addEventListener('change', updateCurrencySymbols);
-updateCurrencySymbols();
-
-function sigmoid(z) {
-  return 1 / (1 + Math.exp(-z));
+function sigmoid(value) {
+  return 1 / (1 + Math.exp(-value));
 }
 
 function predictApproval(income, credit, loan, employment) {
-  const selfEmployed = employment === 'self' ? 1 : 0;
-  const unemployed = employment === 'unemployed' ? 1 : 0;
-  const debtToIncome = loan / income;
-  const raw = [income, credit, loan, debtToIncome, selfEmployed, unemployed];
+  const selfEmployed = employment === "self" ? 1 : 0;
+  const unemployed = employment === "unemployed" ? 1 : 0;
+  const loanToIncome = loan / income;
+  const rawFeatures = [income, credit, loan, loanToIncome, selfEmployed, unemployed];
+  const scaled = rawFeatures.map((value, index) =>
+    (value - SCALER_MEAN[index]) / SCALER_SCALE[index]
+  );
 
-  const scaled = raw.map((v, i) => (v - SCALER_MEAN[i]) / SCALER_SCALE[i]);
+  let score = INTERCEPT;
+  const contributions = scaled.map((value, index) => {
+    const contribution = value * COEF[index];
+    score += contribution;
+    return contribution;
+  });
 
-  let z = INTERCEPT;
-  const contributions = [];
-  for (let i = 0; i < scaled.length; i++) {
-    const contribution = scaled[i] * COEF[i];
-    z += contribution;
-    contributions.push(contribution);
-  }
-
-  const probApproved = sigmoid(z);
   return {
-    probApproved,
+    probApproved: sigmoid(score),
     incomeContribution: contributions[0],
     creditContribution: contributions[1],
     loanContribution: contributions[2],
-    dtiContribution: contributions[3],
+    dtiContribution: contributions[3]
   };
 }
 
-function impactLabel(absContribution) {
-  if (absContribution > 1.0) return 'High Impact';
-  if (absContribution > 0.4) return 'Mod Impact';
-  return 'Low Impact';
+function getHybridDecision(probability, income, credit, loan) {
+  const loanToIncome = loan / income;
+  const flags = [];
+
+  if (credit < HYBRID_RULES.minCreditScore) {
+    flags.push("Credit score is below the demo review threshold.");
+  }
+  if (loanToIncome > HYBRID_RULES.maxLoanToIncome) {
+    flags.push("Requested loan is high compared with annual income.");
+  }
+
+  if (flags.length) {
+    return {
+      status: "Manual Review",
+      reasons: flags,
+      ruleChecks: [
+        { label: `Credit score ${credit} (demo threshold: ${HYBRID_RULES.minCreditScore})`, passed: credit >= HYBRID_RULES.minCreditScore },
+        { label: `Loan-to-income ratio ${loanToIncome.toFixed(2)} (demo limit: ${HYBRID_RULES.maxLoanToIncome})`, passed: loanToIncome <= HYBRID_RULES.maxLoanToIncome }
+      ]
+    };
+  }
+
+  const ruleChecks = [
+    { label: `Credit score ${credit} meets the demo threshold.`, passed: true },
+    { label: `Loan-to-income ratio ${loanToIncome.toFixed(2)} is within the demo limit.`, passed: true }
+  ];
+
+  if (probability >= HYBRID_RULES.approveProbability) {
+    return {
+      status: "Approved",
+      reasons: ["The model probability and configured demo checks support approval."],
+      ruleChecks
+    };
+  }
+  if (probability <= HYBRID_RULES.rejectProbability) {
+    return {
+      status: "Rejected",
+      reasons: ["The model estimates a low approval probability after the configured checks."],
+      ruleChecks
+    };
+  }
+  return {
+    status: "Manual Review",
+    reasons: ["The model probability is in the review range; additional assessment is recommended."],
+    ruleChecks
+  };
 }
 
-function barWidth(absContribution) {
-  return Math.min(95, Math.max(10, absContribution * 40)) + '%';
+function impactLabel(value) {
+  if (value > 1) return "High";
+  if (value > 0.4) return "Moderate";
+  return "Low";
 }
 
-document.getElementById('prediction-form').addEventListener('submit', function(e) {
-  e.preventDefault();
-
-  const currency = document.getElementById('input-currency').value;
-  const incomeRaw = parseFloat(document.getElementById('input-income').value);
-  const credit = parseFloat(document.getElementById('input-credit').value);
-  const loanRaw = parseFloat(document.getElementById('input-loan').value);
-  const employment = document.getElementById('input-employment').value;
-
-  const income = convertToUSD(incomeRaw, currency);
-  const loan = convertToUSD(loanRaw, currency);
-
-  const result = predictApproval(income, credit, loan, employment);
-  const isApproved = result.probApproved > 0.5;
-  const confidencePct = (isApproved ? result.probApproved : 1 - result.probApproved) * 100;
-
-  document.getElementById('result-empty').style.opacity = '0';
-  setTimeout(() => {
-    document.getElementById('result-empty').style.display = 'none';
-    document.getElementById('result-content').style.opacity = '1';
-
-    document.getElementById('sim-id').innerText = 'APL-' + Math.floor(Math.random() * 90000 + 10000);
-
-    const badge = document.getElementById('decision-badge');
-    const riskLevel = document.getElementById('risk-level');
-    const riskBar = document.getElementById('risk-bar');
-    const reason = document.getElementById('decision-reason');
-    const conf = document.getElementById('conf-score');
-
-    conf.innerText = confidencePct.toFixed(1);
-
-    if (isApproved) {
-      if (decision.status === 'Approved') {
-
-  // Keep your existing Approved display code here
-
-} else if (decision.status === 'Rejected') {
-
-  // Keep your existing Rejected display code here
-
-} else {
-
-  // Manual Review display
-  badge.innerText = 'Manual Review';
-
-  badge.className = 'px-6 py-2 rounded-full font-body-bold text-[20px] bg-warning-amber/10 text-warning-amber border border-warning-amber/20 mb-2 transition-all';
-
-  riskLevel.innerText = 'Review Required';
-  riskLevel.className = 'font-body-bold text-warning-amber';
-
-  riskBar.className = 'bg-warning-amber h-2 rounded-full transition-all duration-1000';
-  riskBar.style.width = '50%';
+function barWidth(value) {
+  return `${Math.min(100, Math.max(8, value * 35))}%`;
 }
 
-reason.innerText = decision.reasons.join('. ');
-    } else {
-      badge.innerText = 'Rejected';
-      badge.className = 'px-6 py-2 rounded-full font-body-bold text-[20px] bg-error-container text-error border border-error/20 mb-2 transition-all';
+function setDriver(name, contribution) {
+  const absolute = Math.abs(contribution);
+  $(`driver-${name}-label`).textContent = impactLabel(absolute);
+  $(`driver-${name}-bar`).style.width = barWidth(absolute);
+}
 
-      riskLevel.innerText = 'High Risk';
-      riskLevel.className = 'font-body-bold text-error';
-      riskBar.className = 'bg-error h-2 rounded-full transition-all duration-1000';
-      riskBar.style.width = confidencePct.toFixed(0) + '%';
-      reason.innerText = "The model's learned coefficients weigh against approval for this applicant profile.";
+function renderDecision(result, decision) {
+  const badge = $("decision-badge");
+  const riskLevel = $("risk-level");
+  const riskBar = $("risk-bar");
+  const probability = result.probApproved;
+  const riskPercent = (1 - probability) * 100;
+
+  badge.textContent = decision.status;
+  badge.className = "decision-badge " +
+    (decision.status === "Approved" ? "approved" :
+      decision.status === "Rejected" ? "rejected" : "review");
+
+  if (decision.status === "Approved") {
+    riskLevel.textContent = "Lower model-indicated risk";
+    riskLevel.className = "low";
+    riskBar.className = "low";
+  } else if (decision.status === "Rejected") {
+    riskLevel.textContent = "Higher model-indicated risk";
+    riskLevel.className = "high";
+    riskBar.className = "high";
+  } else {
+    riskLevel.textContent = "Review required";
+    riskLevel.className = "";
+    riskBar.className = "";
+  }
+
+  riskBar.style.width = `${Math.max(3, Math.min(100, riskPercent))}%`;
+  $("conf-score").textContent = `${(probability * 100).toFixed(1)}%`;
+  $("decision-reason").textContent = decision.reasons.join(" ");
+
+  setDriver("credit", result.creditContribution);
+  setDriver("income", result.incomeContribution);
+  setDriver("loan", result.loanContribution);
+  setDriver("dti", result.dtiContribution);
+
+  $("rule-list").replaceChildren();
+  decision.ruleChecks.forEach((check) => {
+    const item = document.createElement("li");
+    item.textContent = check.label;
+    if (!check.passed) item.classList.add("flag");
+    $("rule-list").appendChild(item);
+  });
+}
+
+function validateInputs(income, credit, loan) {
+  if (!Number.isFinite(income) || income <= 0) return "Enter an annual income greater than zero.";
+  if (!Number.isFinite(loan) || loan <= 0) return "Enter a loan amount greater than zero.";
+  if (!Number.isFinite(credit) || credit < 300 || credit > 850) return "Credit score must be between 300 and 850.";
+  return "";
+}
+
+function initialiseNavigation() {
+  const menuButton = $("menu-toggle");
+  const nav = document.querySelector(".main-nav");
+  menuButton.addEventListener("click", () => {
+    const isOpen = nav.classList.toggle("open");
+    menuButton.setAttribute("aria-expanded", String(isOpen));
+  });
+  nav.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => {
+      nav.classList.remove("open");
+      menuButton.setAttribute("aria-expanded", "false");
+    });
+  });
+}
+
+function initialiseApp() {
+  $("current-year").textContent = new Date().getFullYear();
+  restoreSavedCreditScore();
+  $("input-credit").addEventListener("change", persistCreditScore);
+  $("input-currency").addEventListener("change", updateCurrencySymbols);
+  updateCurrencySymbols();
+  loadCurrencyRates();
+  initialiseNavigation();
+
+  $("prediction-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const currency = $("input-currency").value;
+    const incomeRaw = Number.parseFloat($("input-income").value);
+    const loanRaw = Number.parseFloat($("input-loan").value);
+    const credit = Number.parseFloat($("input-credit").value);
+    const employment = $("input-employment").value;
+
+    const error = validateInputs(incomeRaw, credit, loanRaw);
+    $("form-error").textContent = error;
+    if (error) return;
+
+    const income = convertToUSD(incomeRaw, currency);
+    const loan = convertToUSD(loanRaw, currency);
+    if (!Number.isFinite(income) || !Number.isFinite(loan) || income <= 0) {
+      $("form-error").textContent = "Unable to convert these amounts. Check the values and try again.";
+      return;
     }
 
-    const creditAbs = Math.abs(result.creditContribution);
-    const incomeAbs = Math.abs(result.incomeContribution);
-    const loanAbs = Math.abs(result.loanContribution);
-    const dtiAbs = Math.abs(result.dtiContribution);
+    const result = predictApproval(income, credit, loan, employment);
+    const decision = getHybridDecision(result.probApproved, income, credit, loan);
 
-    document.getElementById('driver-credit-label').innerText = impactLabel(creditAbs);
-    document.getElementById('driver-credit-bar').style.width = barWidth(creditAbs);
-    document.getElementById('driver-income-label').innerText = impactLabel(incomeAbs);
-    document.getElementById('driver-income-bar').style.width = barWidth(incomeAbs);
-    document.getElementById('driver-loan-label').innerText = impactLabel(loanAbs);
-    document.getElementById('driver-loan-bar').style.width = barWidth(loanAbs);
-    document.getElementById('driver-dti-label').innerText = impactLabel(dtiAbs);
-    document.getElementById('driver-dti-bar').style.width = barWidth(dtiAbs);
-  }, 300);
-});
+    $("sim-id").textContent = `LS-${Math.floor(100000 + Math.random() * 900000)}`;
+    renderDecision(result, decision);
+    $("result-empty").hidden = true;
+    $("result-content").hidden = false;
+  });
+}
+
+document.addEventListener("DOMContentLoaded", initialiseApp);
